@@ -31,6 +31,7 @@ model User {
   goals                Goal[]
   settings             UserSettings?
   activityLogs         ActivityLog[]
+  integrationEvents    IntegrationEvent[]
 
   @@map("users")
 }
@@ -422,4 +423,35 @@ model ActivityLog {
   @@index([projectId])
   @@index([occurredAt])
   @@map("activity_logs")
+}
+
+/// Fase 6.2.2 — Fundação de eventos de integração (append-only).
+/// Cada linha representa uma tentativa JÁ CONCLUÍDA (SUCCESS ou FAILURE);
+/// não existe estado intermediário persistido nem atualização de linha.
+/// `correlationId` agrupa as tentativas da mesma operação distribuída;
+/// `idempotencyKey` é opcional, não-único e independente do correlationId.
+/// `metadata` nunca deve conter payload bruto de request/response — apenas
+/// dados sanitizados e não sensíveis.
+model IntegrationEvent {
+  id             String   @id @default(cuid())
+  userId         String?
+  integration    String
+  operation      String
+  status         String
+  correlationId  String
+  idempotencyKey String?
+  attemptNumber  Int      @default(1)
+  durationMs     Int?
+  errorCode      String?
+  errorMessage   String?
+  metadata       Json?
+  createdAt      DateTime @default(now())
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([integration, createdAt])
+  @@index([status, createdAt])
+  @@index([correlationId])
+  @@index([userId, createdAt])
+  @@map("integration_events")
 }

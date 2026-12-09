@@ -31,14 +31,21 @@ export class DashboardService {
     // Garante que as tarefas de hoje existam (geradas a partir da rotina semanal)
     await taskService.ensureTasksForDate(userId, todayStr)
 
-    const [tasks, todaySummary, dailyGoal, user] = await Promise.all([
-      taskRepo.findMany(userId, { date: todayStr }),
-      finRepo.getSummary(userId, todayStart, todayEnd),
-      financialService.reconcileDailyGoalFromTransactions(userId, todayStr),
-      prisma.user.findUnique({ where: { id: userId }, include: { settings: true } }),
-    ])
+    // Correção P2024 — o pool tem `connection_limit=1` (configuração
+    // preservada), então `Promise.all` não paraleliza nada no banco: as
+    // quatro operações apenas disputam a única conexão, dobram o tempo de
+    // espera das demais requisições e estouram o `pool_timeout`. As
+    // leituras são sequenciais, uma conexão ocupada por vez.
+    const tasks = await taskRepo.findMany(userId, { date: todayStr })
+    const todaySummary = await finRepo.getSummary(userId, todayStart, todayEnd)
+    const dailyGoal = await financialService.reconcileDailyGoalFromTransactions(userId, todayStr)
+    const user = await prisma.user.findUnique({ where: { id: userId }, include: { settings: true } })
 
-    const { total, done } = await taskRepo.countByDate(userId, todayStr)
+    // O progresso sai das tarefas já carregadas acima: `countByDate`
+    // repetiria duas consultas sobre exatamente o mesmo conjunto
+    // (mesmo usuário, mesmo dia civil), ocupando a conexão à toa.
+    const total = tasks.length
+    const done = tasks.filter((task) => task.status === 'DONE').length
     const progress = total > 0 ? Math.round((done / total) * 100) : 0
 
     const targetAmount = dailyGoal.targetAmount

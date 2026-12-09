@@ -457,10 +457,12 @@ export class ProjectService {
   async getProjectFinance(userId: string, id: string) {
     const project = await this.getProject(userId, id)
 
-    const [received, spent] = await Promise.all([
-      repo.sumTransactionsByProject(id, 'INCOME'),
-      repo.sumTransactionsByProject(id, 'EXPENSE'),
-    ])
+    // Correção P2024 — com `connection_limit=1` as duas agregações em
+    // `Promise.all` só disputam a única conexão entre si e com as demais
+    // requisições; executadas em sequência, ocupam o pool pelo menor tempo
+    // possível sem alterar o resultado.
+    const received = await repo.sumTransactionsByProject(id, 'INCOME')
+    const spent = await repo.sumTransactionsByProject(id, 'EXPENSE')
 
     const agreedValue = Number((project as any).agreedValue ?? 0)
     const pending = Math.max(0, agreedValue - received)

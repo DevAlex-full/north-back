@@ -34,8 +34,10 @@ export class TaskService {
     if (toCreate.length === 0) return
 
     const day = parseDateOnlySP(dateStr)
-    for (const block of toCreate) {
-      await repo.create({
+    // Um único insert em lote: o laço anterior fazia uma query por bloco,
+    // mantendo a única conexão do pool ocupada por N round trips.
+    await repo.createMany(
+      toCreate.map((block) => ({
         userId,
         scheduleBlockId: block.id,
         title: block.title,
@@ -44,8 +46,8 @@ export class TaskService {
         status: 'PENDING',
         priority: 2,
         isRecurring: true,
-      })
-    }
+      }))
+    )
   }
 
   async getTasks(userId: string, date?: string, status?: string) {

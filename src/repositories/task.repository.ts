@@ -27,6 +27,15 @@ export class TaskRepository {
     return prisma.task.create({ data })
   }
 
+  /**
+   * Correção P2024 — insert em lote das tarefas geradas a partir da rotina
+   * semanal: um único comando no lugar de N `create` sequenciais (N+1),
+   * reduzindo o tempo em que a única conexão do pool fica ocupada.
+   */
+  async createMany(data: any[]) {
+    return prisma.task.createMany({ data })
+  }
+
   async update(id: string, _userId: string, data: any) {
     return prisma.task.update({ where: { id }, data })
   }

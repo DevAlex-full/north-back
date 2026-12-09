@@ -1,0 +1,47 @@
+/**
+ * Fase 6.2.2 — Catálogos da fundação de eventos de integração.
+ *
+ * O banco usa `String` livre (sem enum nativo do Prisma), conforme a
+ * convenção já adotada em todo o schema. Estes catálogos existem para dar
+ * autocomplete e checagem de tipo no TypeScript — e para permitir, em uma
+ * fase futura, rejeitar valores desconhecidos na fronteira de API.
+ */
+
+/** Sistemas de origem/destino conhecidos. */
+export const INTEGRATION_NAMES = [
+  'NORTH_SDR',
+  'NORTH_RADAR',
+  'NORTH_MESSENGER',
+  'N8N',
+  'EXTERNAL_API',
+] as const
+
+export type IntegrationName = (typeof INTEGRATION_NAMES)[number]
+
+export function isIntegrationName(value: string): value is IntegrationName {
+  return (INTEGRATION_NAMES as readonly string[]).includes(value)
+}
+
+/** Operações de negócio known para o North. */
+export const INTEGRATION_OPERATIONS = ['INGEST_LEAD'] as const
+
+export type IntegrationOperation = (typeof INTEGRATION_OPERATIONS)[number]
+
+export function isIntegrationOperation(value: string): value is IntegrationOperation {
+  return (INTEGRATION_OPERATIONS as readonly string[]).includes(value)
+}
+
+/**
+ * Status de um evento de integração.
+ *
+ * `SUCCESS`/`FAILURE` apenas: o modelo é append-only e cada linha registra
+ * uma tentativa JÁ CONCLUÍDA — não existem estados `PENDING`/`PROCESSING`
+ * nesta fundação.
+ */
+export const INTEGRATION_EVENT_STATUSES = ['SUCCESS', 'FAILURE'] as const
+
+export type IntegrationEventStatus = (typeof INTEGRATION_EVENT_STATUSES)[number]
+
+export function isIntegrationEventStatus(value: string): value is IntegrationEventStatus {
+  return (INTEGRATION_EVENT_STATUSES as readonly string[]).includes(value)
+}
