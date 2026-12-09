@@ -18,6 +18,28 @@ function toDomainDailyGoal<T extends { gasAmount: number }>(
   return { ...rest, expenseAmount: gasAmount }
 }
 
+/**
+ * ÚNICA implementação do cálculo de resumo (entradas/saídas/lucro).
+ *
+ * Otimização de desempenho — extraída de `getSummary` para poder ser
+ * aplicada também sobre transações JÁ carregadas por outra operação do
+ * mesmo request (hoje: o Dashboard, que precisa do resumo do dia E da
+ * reconciliação da Meta Indrive sobre exatamente o mesmo conjunto de
+ * linhas). A fórmula não mudou: mesmos filtros por `type`, mesmas somas,
+ * mesmo `profit = income - expense`. Só muda QUEM busca as linhas.
+ */
+export function summarizeTransactions(
+  transactions: Array<{ type: string; amount: number }>
+): { income: number; expense: number; profit: number } {
+  const income = transactions
+    .filter((t) => t.type === 'INCOME')
+    .reduce((s, t) => s + t.amount, 0)
+  const expense = transactions
+    .filter((t) => t.type === 'EXPENSE')
+    .reduce((s, t) => s + t.amount, 0)
+  return { income, expense, profit: income - expense }
+}
+
 export class FinancialRepository {
   async findCategories(userId: string) {
     return prisma.financialCategory.findMany({ where: { userId }, orderBy: { name: 'asc' } })
@@ -58,9 +80,7 @@ export class FinancialRepository {
     const transactions = await prisma.financialTransaction.findMany({
       where: { userId, date: { gte: startDate, lt: endDate } }
     })
-    const income = transactions.filter((t: any) => t.type === 'INCOME').reduce((s: number, t: any) => s + t.amount, 0)
-    const expense = transactions.filter((t: any) => t.type === 'EXPENSE').reduce((s: number, t: any) => s + t.amount, 0)
-    return { income, expense, profit: income - expense }
+    return summarizeTransactions(transactions)
   }
 
   /**

@@ -1,6 +1,6 @@
 import { prisma } from '../lib/prisma'
 import { TaskRepository } from '../repositories/task.repository'
-import { FinancialRepository } from '../repositories/financial.repository'
+import { FinancialRepository, summarizeTransactions } from '../repositories/financial.repository'
 import { TaskService } from './task.service'
 import { FinancialService } from './financial.service'
 import { getTodayDateStringSP, getDayRangeSP, getCurrentHourSP } from '../utils/date-sp'
@@ -28,18 +28,35 @@ export class DashboardService {
     const todayStr = getTodayDateStringSP()
     const { start: todayStart, end: todayEnd } = getDayRangeSP(todayStr)
 
-    // Garante que as tarefas de hoje existam (geradas a partir da rotina semanal)
-    await taskService.ensureTasksForDate(userId, todayStr)
+    // Garante que as tarefas de hoje existam (geradas a partir da rotina
+    // semanal). Otimização: quando o ensure já leu as tarefas do dia,
+    // reaproveitamos essa lista em vez de repetir a mesma query; quando
+    // não há blocos de rotina para hoje, ele devolve `undefined` e a
+    // leitura continua sendo feita aqui (tarefas manuais incluídas).
+    const ensuredTasks = await taskService.ensureTasksForDate(userId, todayStr)
 
     // Correção P2024 — o pool tem `connection_limit=1` (configuração
     // preservada), então `Promise.all` não paraleliza nada no banco: as
     // quatro operações apenas disputam a única conexão, dobram o tempo de
     // espera das demais requisições e estouram o `pool_timeout`. As
     // leituras são sequenciais, uma conexão ocupada por vez.
-    const tasks = await taskRepo.findMany(userId, { date: todayStr })
-    const todaySummary = await finRepo.getSummary(userId, todayStart, todayEnd)
-    const dailyGoal = await financialService.reconcileDailyGoalFromTransactions(userId, todayStr)
-    const user = await prisma.user.findUnique({ where: { id: userId }, include: { settings: true } })
+    const tasks = ensuredTasks ?? (await taskRepo.findMany(userId, { date: todayStr }))
+
+    // Otimização — UMA única leitura das transações do dia alimenta tanto
+    // o resumo financeiro (mesma fórmula de `FinancialRepository.getSummary`)
+    // quanto a reconciliação da Meta Indrive, que antes carregava as
+    // mesmas linhas uma segunda vez dentro de outra chamada.
+    const todayTransactions = await finRepo.findTransactionsInRange(userId, todayStart, todayEnd)
+    const todaySummary = summarizeTransactions(todayTransactions)
+    const dailyGoal = await financialService.reconcileDailyGoalFromTransactions(
+      userId,
+      todayStr,
+      undefined,
+      todayTransactions
+    )
+    // Só o nome é usado na saudação: `include: { settings: true }`
+    // carregava um registro inteiro de configurações que nunca era lido.
+    const user = await prisma.user.findUnique({ where: { id: userId }, select: { name: true } })
 
     // O progresso sai das tarefas já carregadas acima: `countByDate`
     // repetiria duas consultas sobre exatamente o mesmo conjunto

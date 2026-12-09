@@ -455,7 +455,11 @@ export class ProjectService {
    * Resumo financeiro de um projeto. Preservado sem alteração da Fase 4.1.
    */
   async getProjectFinance(userId: string, id: string) {
-    const project = await this.getProject(userId, id)
+    // Otimização — carrega só `agreedValue` (com ownership e 404
+    // preservados), sem a árvore de etapas/subtarefas que `getProject`
+    // trazia junto e que não participa de nenhum cálculo aqui.
+    const project = await repo.findFinanceBase(id, userId)
+    if (!project) throw { statusCode: 404, message: 'Projeto não encontrado' }
 
     // Correção P2024 — com `connection_limit=1` as duas agregações em
     // `Promise.all` só disputam a única conexão entre si e com as demais
@@ -464,7 +468,7 @@ export class ProjectService {
     const received = await repo.sumTransactionsByProject(id, 'INCOME')
     const spent = await repo.sumTransactionsByProject(id, 'EXPENSE')
 
-    const agreedValue = Number((project as any).agreedValue ?? 0)
+    const agreedValue = Number(project.agreedValue ?? 0)
     const pending = Math.max(0, agreedValue - received)
 
     return { agreedValue, received, pending, spent, profit: received - spent }

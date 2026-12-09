@@ -292,9 +292,22 @@ export class FinancialService {
    * manualmente (`updateDailyGoal`), sem reintroduzir edição manual de
    * earned/expense.
    */
-  async reconcileDailyGoalFromTransactions(userId: string, dateStr: string, targetAmountOverride?: number) {
+  async reconcileDailyGoalFromTransactions(
+    userId: string,
+    dateStr: string,
+    targetAmountOverride?: number,
+    /**
+     * Otimização de desempenho — transações do dia JÁ carregadas pelo
+     * chamador (mesmo usuário, mesmo intervalo civil). Quando informadas,
+     * a reconciliação não repete o `findTransactionsInRange`: o Dashboard
+     * usa as mesmas linhas para o resumo financeiro e para a Meta Indrive,
+     * economizando uma query por abertura da tela inicial. Omitir este
+     * argumento preserva exatamente o comportamento anterior.
+     */
+    preloadedTransactions?: Array<ClassifiableTransaction & { amount: number; affectsIndriveGoal: boolean }>
+  ) {
     const { start, end } = getDayRangeSP(dateStr)
-    const transactions = await repo.findTransactionsInRange(userId, start, end)
+    const transactions = preloadedTransactions ?? (await repo.findTransactionsInRange(userId, start, end))
 
     const earnedAmount = round2(transactions.filter(isIndriveIncomeTx).reduce((s, t) => s + t.amount, 0))
     const expenseAmount = round2(transactions.filter(isIndriveOperationalExpenseTx).reduce((s, t) => s + t.amount, 0))

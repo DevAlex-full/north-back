@@ -23,7 +23,11 @@ export class TaskService {
     const dayOfWeek = getDayOfWeekSP(dateStr)
 
     const blocks = await scheduleRepo.findBlocks(userId, dayOfWeek)
-    if (blocks.length === 0) return
+    // `undefined` = as tarefas do dia NÃO foram lidas aqui (não há blocos
+    // de rotina para este dia da semana), então quem precisar da lista
+    // ainda deve buscá-la. Não se pode devolver `[]`: podem existir
+    // tarefas manuais do dia, sem scheduleBlockId.
+    if (blocks.length === 0) return undefined
 
     const existing = await repo.findMany(userId, { date: dateStr })
     const existingBlockIds = new Set(
@@ -31,7 +35,11 @@ export class TaskService {
     )
 
     const toCreate = blocks.filter((b) => !existingBlockIds.has(b.id))
-    if (toCreate.length === 0) return
+    // Otimização de desempenho — devolve as tarefas já lidas acima para o
+    // chamador não repetir exatamente a mesma query (o Dashboard fazia
+    // `findMany(userId, {date})` duas vezes por requisição). Nenhuma query
+    // a mais: quem ignorava o retorno continua com o mesmo custo de antes.
+    if (toCreate.length === 0) return existing
 
     const day = parseDateOnlySP(dateStr)
     // Um único insert em lote: o laço anterior fazia uma query por bloco,
@@ -48,6 +56,10 @@ export class TaskService {
         isRecurring: true,
       }))
     )
+
+    // Só no dia em que a rotina gera tarefas novas (uma vez por dia civil):
+    // relê para devolver a lista completa, incluindo os registros criados.
+    return repo.findMany(userId, { date: dateStr })
   }
 
   async getTasks(userId: string, date?: string, status?: string) {

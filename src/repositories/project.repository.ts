@@ -35,6 +35,21 @@ export class ProjectRepository {
     })
   }
 
+  /**
+   * Otimização de desempenho — base mínima para o resumo financeiro do
+   * projeto. `findById` inclui TODAS as etapas e subtarefas do projeto e
+   * era usado por `getProjectFinance` apenas para ler `agreedValue`: esse
+   * payload inteiro (que cresce com o projeto) era transferido e descartado
+   * a cada chamada. Mantém o filtro por `userId` (isolamento) e o `null`
+   * que o service traduz em 404, exatamente como antes.
+   */
+  async findFinanceBase(id: string, userId: string) {
+    return prisma.project.findFirst({
+      where: { id, userId },
+      select: { id: true, agreedValue: true },
+    })
+  }
+
   async create(data: Prisma.ProjectUncheckedCreateInput) {
     return prisma.project.create({
       data,

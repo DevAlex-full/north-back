@@ -64,39 +64,66 @@ const TODAY_TASKS = [
   { id: 't4', status: 'SKIPPED', title: 'D' },
 ]
 
-function mockDashboardDependencies(t: any, tracker = createConcurrencyTracker()) {
+/**
+ * Transações do dia usadas pelos mocks: a soma delas (500/120/380) é
+ * exatamente o resumo que os testes de contrato sempre esperaram — prova
+ * de que derivar o resumo das linhas já carregadas não muda o resultado.
+ */
+const TODAY_TRANSACTIONS = [
+  { id: 'x1', type: 'INCOME', amount: 300 },
+  { id: 'x2', type: 'INCOME', amount: 200 },
+  { id: 'x3', type: 'EXPENSE', amount: 120 },
+]
+
+function mockDashboardDependencies(
+  t: any,
+  tracker = createConcurrencyTracker(),
+  options: { ensuredTasks?: any[] } = {}
+) {
   const countCalls: any[] = []
+  const taskFindManyCalls: any[] = []
+  const transactionRangeCalls: any[] = []
+  const summaryCalls: any[] = []
+  const reconcileCalls: any[] = []
 
   t.mock.method(
     TaskService.prototype,
     'ensureTasksForDate',
-    tracker.track(async () => undefined)
+    tracker.track(async () => options.ensuredTasks)
   )
-  t.mock.method(
-    TaskRepository.prototype,
-    'findMany',
-    tracker.track(async () => TODAY_TASKS)
-  )
-  t.mock.method(
-    FinancialRepository.prototype,
-    'getSummary',
-    tracker.track(async () => ({ income: 500, expense: 120, profit: 380 }))
-  )
+  t.mock.method(TaskRepository.prototype, 'findMany', async (...args: any[]) => {
+    taskFindManyCalls.push(args)
+    return tracker.track(async () => TODAY_TASKS)()
+  })
+  // O resumo do dia deve sair das MESMAS linhas usadas pela reconciliação,
+  // então qualquer chamada a estes dois métodos é registrada:
+  // `getSummary` não pode ser chamado e `findTransactionsInRange` só uma vez.
+  t.mock.method(FinancialRepository.prototype, 'getSummary', async (...args: any[]) => {
+    summaryCalls.push(args)
+    return { income: 9999, expense: 9999, profit: 0 }
+  })
+  t.mock.method(FinancialRepository.prototype, 'findTransactionsInRange', async (...args: any[]) => {
+    transactionRangeCalls.push(args)
+    return tracker.track(async () => TODAY_TRANSACTIONS)()
+  })
   t.mock.method(
     FinancialService.prototype,
     'reconcileDailyGoalFromTransactions',
-    tracker.track(async () => ({
-      targetAmount: 200,
-      earnedAmount: 300,
-      expenseAmount: 50,
-      status: 'REACHED',
-    }))
+    async (...args: any[]) => {
+      reconcileCalls.push(args)
+      return tracker.track(async () => ({
+        targetAmount: 200,
+        earnedAmount: 300,
+        expenseAmount: 50,
+        status: 'REACHED',
+      }))()
+    }
   )
   stubDelegateMethod(
     t,
     prisma.user,
     'findUnique',
-    tracker.track(async () => ({ id: 'user-1', name: 'Alex', settings: null }))
+    tracker.track(async () => ({ name: 'Alex' }))
   )
   // Retorna valores propositalmente diferentes dos derivados de TODAY_TASKS:
   // se o service continuar consultando o banco para o progresso, o teste falha.
@@ -105,7 +132,7 @@ function mockDashboardDependencies(t: any, tracker = createConcurrencyTracker())
     return { total: 99, done: 99 }
   })
 
-  return { tracker, countCalls }
+  return { tracker, countCalls, taskFindManyCalls, transactionRangeCalls, summaryCalls, reconcileCalls }
 }
 
 test('getDashboard não executa operações Prisma concorrentes com pool de 1 conexão', async (t) => {
@@ -148,11 +175,51 @@ test('getDashboard preserva o contrato da resposta', async (t) => {
   assert.equal(result.financial.status, 'REACHED')
 })
 
+test('getDashboard lê as transações do dia uma única vez para resumo e Meta Indrive', async (t) => {
+  const { transactionRangeCalls, summaryCalls, reconcileCalls } = mockDashboardDependencies(t)
+  const service = new DashboardService()
+
+  const result = await service.getDashboard('user-1')
+
+  assert.equal(transactionRangeCalls.length, 1, 'transações do dia devem ser lidas uma única vez')
+  assert.equal(summaryCalls.length, 0, 'getSummary não deve repetir a leitura das mesmas linhas')
+  assert.equal(reconcileCalls.length, 1)
+  // A reconciliação recebe as linhas já carregadas (4º argumento), em vez
+  // de buscar o mesmo intervalo de novo no repositório.
+  assert.equal(reconcileCalls[0][3], TODAY_TRANSACTIONS)
+  // Escopo por usuário preservado na consulta que alimenta os dois cálculos.
+  assert.equal(transactionRangeCalls[0][0], 'user-1')
+  assert.equal(result.financial.income, 500)
+  assert.equal(result.financial.expense, 120)
+  assert.equal(result.financial.profit, 380)
+})
+
+test('getDashboard reaproveita as tarefas já lidas pelo ensureTasksForDate', async (t) => {
+  const { taskFindManyCalls } = mockDashboardDependencies(t, undefined, { ensuredTasks: TODAY_TASKS })
+  const service = new DashboardService()
+
+  const result = await service.getDashboard('user-1')
+
+  assert.equal(taskFindManyCalls.length, 0, 'não deve repetir findMany para o mesmo dia')
+  assert.deepEqual(result.tasks, TODAY_TASKS)
+  assert.equal(result.progress, 25)
+})
+
+test('getDashboard busca as tarefas do dia quando não há blocos de rotina (ensure retorna undefined)', async (t) => {
+  const { taskFindManyCalls } = mockDashboardDependencies(t)
+  const service = new DashboardService()
+
+  const result = await service.getDashboard('user-1')
+
+  assert.equal(taskFindManyCalls.length, 1, 'tarefas manuais do dia continuam sendo carregadas')
+  assert.deepEqual(result.tasks, TODAY_TASKS)
+})
+
 test('getProjectFinance soma receitas e despesas sequencialmente, preservando os valores', async (t) => {
   const tracker = createConcurrencyTracker()
   const service = new ProjectService()
 
-  t.mock.method(service, 'getProject', async () => ({ id: 'project-1', agreedValue: 1000 }))
+  t.mock.method(ProjectRepository.prototype, 'findFinanceBase', async () => ({ id: 'project-1', agreedValue: 1000 }))
   t.mock.method(
     ProjectRepository.prototype,
     'sumTransactionsByProject',
@@ -170,6 +237,22 @@ test('getProjectFinance soma receitas e despesas sequencialmente, preservando os
     spent: 200,
     profit: 400,
   })
+})
+
+test('getProjectFinance mantém 404 e o escopo por usuário ao consultar apenas o necessário', async (t) => {
+  const service = new ProjectService()
+  const findArgs: any[] = []
+
+  t.mock.method(ProjectRepository.prototype, 'findFinanceBase', async (...args: any[]) => {
+    findArgs.push(args)
+    return null
+  })
+
+  await assert.rejects(
+    () => service.getProjectFinance('user-1', 'project-inexistente'),
+    (err: any) => err.statusCode === 404 && err.message === 'Projeto não encontrado'
+  )
+  assert.deepEqual(findArgs[0], ['project-inexistente', 'user-1'])
 })
 
 test('ensureTasksForDate grava todas as tarefas ausentes em uma única operação em lote', async (t) => {
@@ -209,4 +292,62 @@ test('ensureTasksForDate grava todas as tarefas ausentes em uma única operaçã
     ['b1', 'b2', 'b3']
   )
   assert.ok(batchCreates[0].every((row) => row.userId === 'user-1' && row.status === 'PENDING'))
+})
+
+test('ensureTasksForDate devolve as tarefas já lidas quando não há nada a criar (sem segunda query)', async (t) => {
+  const service = new TaskService()
+  const findManyCalls: any[] = []
+
+  t.mock.method(ScheduleRepository.prototype, 'findBlocks', async () => [
+    { id: 'b1', title: 'Bloco 1', description: null },
+  ])
+  t.mock.method(TaskRepository.prototype, 'findMany', async (...args: any[]) => {
+    findManyCalls.push(args)
+    return [{ id: 't1', scheduleBlockId: 'b1', status: 'PENDING' }]
+  })
+
+  const tasks = await service.ensureTasksForDate('user-1', '2026-12-08')
+
+  assert.equal(findManyCalls.length, 1)
+  assert.equal(tasks?.length, 1)
+  assert.equal(tasks?.[0].id, 't1')
+})
+
+test('ensureTasksForDate não lê tarefas quando não há blocos e sinaliza isso com undefined', async (t) => {
+  const service = new TaskService()
+  const findManyCalls: any[] = []
+
+  t.mock.method(ScheduleRepository.prototype, 'findBlocks', async () => [])
+  t.mock.method(TaskRepository.prototype, 'findMany', async (...args: any[]) => {
+    findManyCalls.push(args)
+    return []
+  })
+
+  const tasks = await service.ensureTasksForDate('user-1', '2026-12-08')
+
+  assert.equal(tasks, undefined)
+  assert.equal(findManyCalls.length, 0, 'comportamento anterior preservado: nenhuma query extra')
+})
+
+test('ensureTasksForDate relê as tarefas apenas no dia em que gera registros novos', async (t) => {
+  const service = new TaskService()
+  const findManyCalls: any[] = []
+  const existing = [{ id: 't1', scheduleBlockId: 'b1', status: 'PENDING' }]
+
+  t.mock.method(ScheduleRepository.prototype, 'findBlocks', async () => [
+    { id: 'b1', title: 'Bloco 1', description: null },
+    { id: 'b2', title: 'Bloco 2', description: null },
+  ])
+  t.mock.method(TaskRepository.prototype, 'findMany', async (...args: any[]) => {
+    findManyCalls.push(args)
+    return findManyCalls.length === 1
+      ? existing
+      : [...existing, { id: 't2', scheduleBlockId: 'b2', status: 'PENDING' }]
+  })
+  t.mock.method(TaskRepository.prototype, 'createMany', async () => ({ count: 1 }))
+
+  const tasks = await service.ensureTasksForDate('user-1', '2026-12-08')
+
+  assert.equal(findManyCalls.length, 2, 'releitura só acontece após o insert em lote')
+  assert.equal(tasks?.length, 2, 'lista devolvida inclui a tarefa recém-criada')
 })

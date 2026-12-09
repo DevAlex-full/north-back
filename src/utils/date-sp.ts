@@ -12,20 +12,43 @@
 
 const SP_TIME_ZONE = 'America/Sao_Paulo'
 
+/**
+ * Otimização de desempenho — os `Intl.DateTimeFormat` são construídos UMA
+ * vez por processo, e não a cada chamada. Construir esse objeto é a parte
+ * cara (resolução de locale + carregamento dos dados de fuso); `format` e
+ * `formatToParts` são stateless, então reutilizar a instância produz
+ * exatamente os mesmos resultados. Um único `GET /dashboard` passa por
+ * `getDayRangeSP`/`formatDateStringSP`/`getCurrentHourSP` várias vezes e
+ * chegava a criar ~10 formatters por requisição.
+ */
+const SP_OFFSET_FORMATTER = new Intl.DateTimeFormat('en-US', {
+  timeZone: SP_TIME_ZONE,
+  hour12: false,
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+})
+
+const SP_DATE_STRING_FORMATTER = new Intl.DateTimeFormat('en-CA', {
+  timeZone: SP_TIME_ZONE,
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+})
+
+const SP_HOUR_FORMATTER = new Intl.DateTimeFormat('en-US', {
+  timeZone: SP_TIME_ZONE,
+  hour: '2-digit',
+  hour12: false,
+})
+
 /** Offset de America/Sao_Paulo (em minutos, negativo = atrás de UTC) no instante informado. */
 function getSPOffsetMinutes(instant: Date): number {
-  const dtf = new Intl.DateTimeFormat('en-US', {
-    timeZone: SP_TIME_ZONE,
-    hour12: false,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  })
   const parts: Record<string, string> = {}
-  for (const part of dtf.formatToParts(instant)) {
+  for (const part of SP_OFFSET_FORMATTER.formatToParts(instant)) {
     if (part.type !== 'literal') parts[part.type] = part.value
   }
   // Intl pode devolver "24" para meia-noite em locales hour12:false; normaliza para "00".
@@ -43,13 +66,7 @@ function getSPOffsetMinutes(instant: Date): number {
 
 /** Formata um instante como data civil "YYYY-MM-DD" em America/Sao_Paulo. */
 export function formatDateStringSP(date: Date): string {
-  const dtf = new Intl.DateTimeFormat('en-CA', {
-    timeZone: SP_TIME_ZONE,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  })
-  return dtf.format(date)
+  return SP_DATE_STRING_FORMATTER.format(date)
 }
 
 /** Data civil de "hoje" em America/Sao_Paulo, como "YYYY-MM-DD". */
@@ -107,7 +124,6 @@ export function getDayOfWeekSP(date: string | Date): number {
 
 /** Hora atual (0-23) em America/Sao_Paulo — nunca `new Date().getHours()`, que reflete o fuso do servidor. */
 export function getCurrentHourSP(): number {
-  const dtf = new Intl.DateTimeFormat('en-US', { timeZone: SP_TIME_ZONE, hour: '2-digit', hour12: false })
-  const hour = dtf.format(new Date())
+  const hour = SP_HOUR_FORMATTER.format(new Date())
   return hour === '24' ? 0 : Number(hour)
 }
