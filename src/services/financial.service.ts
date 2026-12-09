@@ -248,6 +248,21 @@ export class FinancialService {
       endDateStr = `${y}-${String(m).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`
     }
 
+    return this.getSummaryByRange(userId, startDateStr, endDateStr)
+  }
+
+  /**
+   * Filtros históricos de Finanças — `startDateStr`/`endDateStr` são datas
+   * civis "YYYY-MM-DD" em America/Sao_Paulo, de qualquer período com dados
+   * (não há limitação ao mês atual nem à data de implantação). O início é
+   * INCLUSIVO e o fim é o início do dia civil seguinte a `endDateStr`
+   * (limite EXCLUSIVO), exatamente como nos períodos ancorados em "hoje".
+   *
+   * Receitas/despesas/lucro continuam calculados exclusivamente por
+   * `FinancialRepository.getSummary`, sobre as FinancialTransaction do
+   * próprio usuário — nenhum cálculo duplicado, nenhuma escrita no banco.
+   */
+  async getSummaryByRange(userId: string, startDateStr: string, endDateStr: string) {
     const { start } = getDayRangeSP(startDateStr)
     const { end } = getDayRangeSP(endDateStr)
     return repo.getSummary(userId, start, end)

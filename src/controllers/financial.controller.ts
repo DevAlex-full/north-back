@@ -62,8 +62,15 @@ export const financialController = {
   },
 
   async getSummary(request: FastifyRequest, reply: FastifyReply) {
-    const { period } = summaryQuerySchema.parse(request.query)
-    return reply.send(await service.getSummary(request.userId, period))
+    const query = summaryQuerySchema.parse(request.query)
+    // Filtros históricos de Finanças: o intervalo civil explícito tem
+    // precedência; sem ele, o comportamento antigo por `period` é mantido.
+    if (query.startDate && query.endDate) {
+      return reply.send(
+        await service.getSummaryByRange(request.userId, query.startDate, query.endDate)
+      )
+    }
+    return reply.send(await service.getSummary(request.userId, query.period))
   },
 
   async getDailyGoal(request: FastifyRequest, reply: FastifyReply) {

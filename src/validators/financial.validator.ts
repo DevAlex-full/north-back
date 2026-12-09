@@ -48,9 +48,41 @@ export const transactionsQuerySchema = z.object({
   projectId: z.string().min(1).optional(),
 })
 
-export const summaryQuerySchema = z.object({
-  period: z.enum(['day', 'week', 'month']).optional().default('day'),
-})
+/**
+ * Data civil "YYYY-MM-DD" válida (sem componente de hora) — o backend
+ * converte para os instantes de America/Sao_Paulo via `utils/date-sp.ts`.
+ */
+const civilDateString = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, 'Data deve estar no formato YYYY-MM-DD')
+  .refine((value) => {
+    const [y, m, d] = value.split('-').map(Number)
+    const anchor = new Date(Date.UTC(y, m - 1, d, 12))
+    return (
+      anchor.getUTCFullYear() === y &&
+      anchor.getUTCMonth() === m - 1 &&
+      anchor.getUTCDate() === d
+    )
+  }, 'Data civil inválida')
+
+/**
+ * Filtros históricos de Finanças — além do `period` ancorado em "hoje"
+ * (contrato preservado), aceita um intervalo civil explícito
+ * `startDate`/`endDate` (início inclusivo; o fim exclusivo é calculado pelo
+ * service). Os dois campos devem vir juntos e na ordem correta.
+ */
+export const summaryQuerySchema = z
+  .object({
+    period: z.enum(['day', 'week', 'month']).optional().default('day'),
+    startDate: civilDateString.optional(),
+    endDate: civilDateString.optional(),
+  })
+  .refine((query) => Boolean(query.startDate) === Boolean(query.endDate), {
+    message: 'Informe startDate e endDate juntos',
+  })
+  .refine((query) => !query.startDate || !query.endDate || query.startDate <= query.endDate, {
+    message: 'startDate deve ser anterior ou igual a endDate',
+  })
 
 export const suggestionQuerySchema = z.object({
   amount: z.coerce.number().positive('Valor deve ser maior que zero'),
