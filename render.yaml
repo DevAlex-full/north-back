@@ -22,3 +22,33 @@ services:
         value: 3000
       - key: CORS_ORIGIN
         value: "*"
+      # Fase 7.1 — Motor de Automações.
+      # O segredo interno habilita POST /api/v1/internal/automation/tick
+      # (usado pelo GitHub Actions); sem ele o endpoint responde 503.
+      # O token da Expo habilita o envio de push; sem ele o push falha de
+      # forma controlada (as demais ações continuam).
+      # `sync: false` = o valor é digitado no painel do Render, nunca no repo.
+      - key: AUTOMATION_TICKER_SECRET
+        sync: false
+      - key: EXPO_ACCESS_TOKEN
+        sync: false
+      - key: AUTOMATION_MAX_ACTIVE_AUTOMATIONS
+        value: 50
+      - key: AUTOMATION_MAX_EXECUTIONS_PER_DAY
+        value: 200
+      - key: AUTOMATION_RETENTION_DAYS
+        value: 90
+      - key: AUTOMATION_TICKER_INTERVAL_MS
+        value: 60000
+      - key: AUTOMATION_TICKER_BATCH_SIZE
+        value: 25
+      - key: AUTOMATION_EVENT_BATCH_SIZE
+        value: 25
+      - key: AUTOMATION_ORPHAN_TIMEOUT_MS
+        value: 300000
+      - key: AUTOMATION_PUSH_AMBIGUOUS_TIMEOUT_MS
+        value: 600000
+      - key: AUTOMATION_PUSH_TIMEOUT_MS
+        value: 10000
+      - key: AUTOMATION_RETRY_BASE_DELAY_MS
+        value: 60000

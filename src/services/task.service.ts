@@ -2,9 +2,11 @@ import { TaskRepository } from '../repositories/task.repository'
 import { ScheduleRepository } from '../repositories/schedule.repository'
 import { CreateTaskInput, UpdateTaskInput } from '../validators/task.validator'
 import { getDayOfWeekSP, parseDateOnlySP } from '../utils/date-sp'
+import { DomainEventService } from './automation/domain-events'
 
 const repo = new TaskRepository()
 const scheduleRepo = new ScheduleRepository()
+const domainEvents = new DomainEventService()
 
 export class TaskService {
   /**
@@ -104,7 +106,28 @@ export class TaskService {
       payload.completedAt = new Date(data.completedAt)
     }
 
-    return repo.update(id, userId, payload)
+    const updated = await repo.update(id, userId, payload)
+
+    // Fase 7.1.9 — evento de domínio: só na TRANSIÇÃO para DONE (re-salvar
+    // uma tarefa já concluída não emite de novo). Best-effort: uma falha
+    // na emissão nunca impede a conclusão da tarefa.
+    if (data.status === 'DONE' && existing.status !== 'DONE') {
+      try {
+        await domainEvents.emit({
+          userId,
+          event: 'TASK_COMPLETED',
+          payload: {
+            taskId: updated?.id ?? id,
+            title: updated?.title ?? existing.title ?? null,
+            completedAt: updated?.completedAt ?? payload.completedAt ?? null,
+          },
+        })
+      } catch {
+        // best-effort
+      }
+    }
+
+    return updated
   }
 
   async deleteTask(userId: string, id: string) {

@@ -32,6 +32,9 @@ model User {
   settings             UserSettings?
   activityLogs         ActivityLog[]
   integrationEvents    IntegrationEvent[]
+  automations          Automation[]
+  automationExecutions AutomationExecution[]
+  devicePushTokens     DevicePushToken[]
 
   @@map("users")
 }
@@ -454,4 +457,233 @@ model IntegrationEvent {
   @@index([correlationId])
   @@index([userId, createdAt])
   @@map("integration_events")
+}
+
+/// ---------------------------------------------------------------------------
+/// Fase 7.1 — Fundação do Motor de Automações.
+///
+/// Convenções mantidas: IDs `cuid()`, tipos/status como `String` livre (sem
+/// enum nativo — o catálogo fechado fica no TypeScript/Zod, como no restante
+/// do schema), configurações em `Json`, tabelas em snake_case.
+///
+/// A migration desta fase é 100% ADITIVA: nenhuma coluna é adicionada,
+/// alterada ou removida de tabelas já existentes. As relações novas em `User`
+/// são apenas o lado virtual da relação (a FK fica nas tabelas novas).
+/// ---------------------------------------------------------------------------
+
+/// Definição de uma automação do usuário. O `userId` é o dono e o limite de
+/// isolamento: nenhuma operação do motor atravessa esse vínculo.
+model Automation {
+  id          String   @id @default(cuid())
+  userId      String
+  name        String
+  description String?
+  isActive    Boolean  @default(true)
+  timezone    String   @default("America/Sao_Paulo")
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  user       User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+  triggers   AutomationTrigger[]
+  conditions AutomationCondition[]
+  actions    AutomationAction[]
+  schedules  AutomationSchedule[]
+  executions AutomationExecution[]
+  effects    AutomationActionEffect[]
+
+  @@index([userId, isActive])
+  @@map("automations")
+}
+
+/// Gatilho da automação. `type` ∈ {SCHEDULE, INTERVAL, EVENT} — catálogo fechado
+/// validado no registry/Zod. `config` segue um schema por tipo, nunca código
+/// arbitrário nem consulta livre.
+model AutomationTrigger {
+  id           String   @id @default(cuid())
+  automationId String
+  type         String
+  config       Json
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+
+  automation Automation           @relation(fields: [automationId], references: [id], onDelete: Cascade)
+  schedules  AutomationSchedule[]
+  executions AutomationExecution[]
+
+  @@index([automationId])
+  @@index([type, isActive])
+  @@map("automation_triggers")
+}
+
+/// Condição avaliada em ordem sobre um contexto montado pelo servidor.
+model AutomationCondition {
+  id           String  @id @default(cuid())
+  automationId String
+  order        Int     @default(0)
+  type         String
+  config       Json
+  negate       Boolean @default(false)
+
+  automation Automation @relation(fields: [automationId], references: [id], onDelete: Cascade)
+
+  @@index([automationId, order])
+  @@map("automation_conditions")
+}
+
+/// Ação executada em ordem. O tipo inicial é restrito a
+/// CREATE_TASK | ADD_ACTIVITY_LOG | SEND_PUSH — nenhuma ação financeira.
+model AutomationAction {
+  id           String  @id @default(cuid())
+  automationId String
+  order        Int     @default(0)
+  type         String
+  config       Json
+  isActive     Boolean @default(true)
+
+  automation Automation @relation(fields: [automationId], references: [id], onDelete: Cascade)
+
+  @@index([automationId, order])
+  @@map("automation_actions")
+}
+
+/// Agendamento persistente: `nextRunAt` sobrevive a restart e alimenta o
+/// poller. O ticker é apenas um acelerador — a verdade do agendamento está
+/// aqui, não na memória do processo.
+model AutomationSchedule {
+  id           String    @id @default(cuid())
+  automationId String
+  triggerId    String?
+  kind         String // DAILY | WEEKLY | MONTHLY | INTERVAL
+  config       Json
+  timezone     String    @default("America/Sao_Paulo")
+  nextRunAt    DateTime?
+  lastRunAt    DateTime?
+  isActive     Boolean   @default(true)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  automation Automation         @relation(fields: [automationId], references: [id], onDelete: Cascade)
+  trigger    AutomationTrigger? @relation(fields: [triggerId], references: [id], onDelete: SetNull)
+
+  @@index([isActive, nextRunAt])
+  @@index([automationId])
+  @@map("automation_schedules")
+}
+
+/// Uma ocorrência da automação. A constraint
+/// `@@unique([automationId, occurrenceKey])` é o mecanismo de idempotência da
+/// ocorrência — o banco, não a memória, impede duplicidade entre tickers.
+/// `rootOccurrenceKey` mantém o escopo de idempotência das ações estável
+/// mesmo quando um replay cria uma NOVA execução para a mesma ocorrência.
+model AutomationExecution {
+  id                String    @id @default(cuid())
+  automationId      String
+  userId            String // denormalizado: isolamento e histórico por usuário sem join
+  triggerId         String?
+  status            String    @default("PENDING") // PENDING | RUNNING | SUCCESS | FAILED | SKIPPED | CANCELLED
+  occurrenceKey     String
+  rootOccurrenceKey String
+  /// Definição e contexto imutáveis da ocorrência: o replay usa o snapshot,
+  /// não uma versão editada posteriormente da automação.
+  definitionSnapshot Json
+  context       Json?
+  attempt       Int       @default(0)
+  maxAttempts       Int       @default(3)
+  scheduledFor      DateTime
+  nextAttemptAt     DateTime?
+  startedAt         DateTime?
+  finishedAt        DateTime?
+  durationMs        Int?
+  errorCode         String?
+  errorMessage      String?
+  correlationId     String
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  user       User                        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  automation Automation                  @relation(fields: [automationId], references: [id], onDelete: Cascade)
+  trigger    AutomationTrigger?          @relation(fields: [triggerId], references: [id], onDelete: SetNull)
+  actions    AutomationExecutionAction[]
+
+  @@unique([automationId, occurrenceKey])
+  @@index([userId, createdAt])
+  @@index([status, nextAttemptAt])
+  // A retenção roda a cada tick e seleciona histórico terminal por createdAt.
+  @@index([status, createdAt])
+  @@map("automation_executions")
+}
+
+/// Resultado individual de cada ação dentro de uma execução — base do
+/// histórico detalhado e do replay seletivo.
+model AutomationExecutionAction {
+  id           String    @id @default(cuid())
+  executionId  String
+  actionId     String?
+  order        Int       @default(0)
+  type         String
+  status       String    // PENDING | RUNNING | SUCCESS | FAILED | SKIPPED | AMBIGUOUS
+  effectKey    String
+  result       Json?
+  errorMessage String?
+  startedAt    DateTime?
+  finishedAt   DateTime?
+  createdAt    DateTime  @default(now())
+
+  execution AutomationExecution @relation(fields: [executionId], references: [id], onDelete: Cascade)
+
+  @@unique([executionId, effectKey])
+  @@index([executionId])
+  @@index([effectKey])
+  @@map("automation_execution_actions")
+}
+
+/// Idempotência persistente POR AÇÃO (independente da execução).
+///
+/// `effectKey = automationId:rootOccurrenceKey:actionId`: mesmo que o replay
+/// crie outra execução, a ação já concluída continua identificada e NÃO é
+/// refeita. Para ações com efeito no próprio banco (CREATE_TASK,
+/// ADD_ACTIVITY_LOG) o efeito e este registro são gravados na MESMA transação
+/// — uma queda entre "produzir o efeito" e "registrar SUCCESS" não pode deixar
+/// efeito sem registro. Para efeitos externos (SEND_PUSH), SENDING/AMBIGUOUS
+/// impedem reenvio automático quando o resultado anterior é desconhecido.
+///
+/// Status: APPLIED (efeito local aplicado) | SENDING (envio em curso, resultado
+/// ainda desconhecido) | SENT (Expo aceitou, ticket gerado)
+/// | DELIVERED (receipt confirmou) | FAILED | AMBIGUOUS | SKIPPED.
+/// SENT NÃO significa entregue — entrega só é afirmada após receipt.
+model AutomationActionEffect {
+  id           String   @id @default(cuid())
+  effectKey    String   @unique
+  automationId String
+  actionId     String?
+  userId       String
+  status       String
+  result       Json?
+  errorMessage String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  automation Automation @relation(fields: [automationId], references: [id], onDelete: Cascade)
+
+  @@index([automationId])
+  @@index([status, updatedAt])
+  @@map("automation_action_effects")
+}
+
+/// Token de push do dispositivo do usuário (Expo Push). Um token identifica um
+/// dispositivo; re-login faz upsert/reassign para o usuário atual.
+model DevicePushToken {
+  id         String   @id @default(cuid())
+  userId     String
+  token      String   @unique
+  platform   String   @default("android")
+  isActive   Boolean  @default(true)
+  lastSeenAt DateTime @default(now())
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, isActive])
+  @@map("device_push_tokens")
 }

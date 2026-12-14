@@ -20,6 +20,10 @@ import { jobRoutes } from '../routes/job.routes'
 import { dashboardRoutes } from '../routes/dashboard.routes'
 import { activityRoutes } from '../routes/activity.routes'
 import { webhookNorthSdrRoutes } from '../routes/webhook-north-sdr.routes'
+import { automationRoutes } from '../routes/automation.routes'
+import { automationExecutionRoutes } from '../routes/automation-execution.routes'
+import { internalAutomationRoutes } from '../routes/internal-automation.routes'
+import { automationTickerPlugin } from '../plugins/automation-ticker'
 
 export async function buildApp() {
   const fastify = Fastify({
@@ -74,6 +78,14 @@ export async function buildApp() {
   fastify.register(jobRoutes, { prefix })
   fastify.register(activityRoutes, { prefix })
   fastify.register(webhookNorthSdrRoutes, { prefix })
+  fastify.register(automationRoutes, { prefix })
+  fastify.register(automationExecutionRoutes, { prefix })
+  fastify.register(internalAutomationRoutes, { prefix })
+
+  // Ticker do motor (acelerador). O GitHub Actions complementa chamando
+  // o endpoint interno; os dois podem coexistir — o claim atômico no
+  // banco garante que a mesma ocorrência não é executada duas vezes.
+  await automationTickerPlugin(fastify)
 
   return fastify
 }

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { Prisma } from '@prisma/client'
 import { IntegrationEventRepository } from '../repositories/integration-event.repository'
 import type { IntegrationName, IntegrationOperation, IntegrationEventStatus } from '../types/integration-event.types'
+import { sanitizeMetadata } from '../utils/sanitize-metadata'
 
 const repo = new IntegrationEventRepository()
 
@@ -9,49 +10,11 @@ const repo = new IntegrationEventRepository()
 const ERROR_MESSAGE_MAX_LENGTH = 2000
 
 /**
- * Chaves cujo VALOR nunca deve ser persistido, em nenhuma profundidade de
- * `metadata` — casa por nome de chave (case-insensitive), não por
- * conteúdo, então é barata e previsível de auditar. Cobre os segredos
- * óbvios listados no Bloco 23 da arquitetura.
+ * O sanitizador de metadata vive agora em `utils/sanitize-metadata.ts`
+ * (compartilhado com o motor de automações). Comportamento idêntico ao
+ * original — ver `integration-event.service.test.ts`, que segue sendo o
+ * contrato desta barreira.
  */
-const SENSITIVE_KEY_PATTERN = /password|senha|token|secret|api[_-]?key|authorization|cookie/i
-
-/** Profundidade máxima de recursão em `metadata` — proteção simples contra objeto absurdamente aninhado, não um limite de negócio. */
-const METADATA_MAX_DEPTH = 6
-
-type JsonPrimitive = string | number | boolean | null
-type JsonValue = JsonPrimitive | JsonValue[] | { [key: string]: JsonValue }
-
-/**
- * Remove recursivamente qualquer chave que pareça segredo (por nome, não
- * por conteúdo — ver `SENSITIVE_KEY_PATTERN`) de um objeto de metadata
- * antes de qualquer escrita. Funções, `undefined` e símbolos são
- * descartados silenciosamente (não são serializáveis em JSON de
- * qualquer forma). Não é um sistema de DLP — é uma barreira simples e
- * previsível, testável por chave conhecida (ver
- * integration-event.service.test.ts).
- */
-function sanitizeMetadata(value: unknown, depth = 0): JsonValue | undefined {
-  if (depth > METADATA_MAX_DEPTH) return undefined
-  if (value === null) return null
-  if (Array.isArray(value)) {
-    const sanitizedArray = value
-      .map((item) => sanitizeMetadata(item, depth + 1))
-      .filter((item): item is JsonValue => item !== undefined)
-    return sanitizedArray
-  }
-  if (typeof value === 'object') {
-    const out: { [key: string]: JsonValue } = {}
-    for (const [key, v] of Object.entries(value as Record<string, unknown>)) {
-      if (SENSITIVE_KEY_PATTERN.test(key)) continue
-      const sanitized = sanitizeMetadata(v, depth + 1)
-      if (sanitized !== undefined) out[key] = sanitized
-    }
-    return out
-  }
-  if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') return value
-  return undefined
-}
 
 function truncateErrorMessage(message?: string | null): string | null {
   if (!message) return null

@@ -1,0 +1,66 @@
+name: Ticker do motor de automações
+
+# Complementa o ticker interno do processo web (acelerador) para o motor de
+# automações não depender do app Android aberto nem do servidor staying up.
+#
+# Variáveis de ambiente necessárias (Settings → Secrets and variables →
+# Actions), no repositório north-back:
+#   - AUTOMATION_TICKER_URL: URL completa do endpoint interno, ex.
+#     https://north-back.onrender.com/api/v1/internal/automation/tick
+#   - AUTOMATION_TICKER_SECRET: mesmo valor de AUTOMATION_TICKER_SECRET
+#     configurado no servidor.
+#
+# Nenhum valor é impresso no log.
+
+on:
+  schedule:
+    # A cada 5 minutos — intervalo mínimo do cron do GitHub Actions.
+    # Horários não são garantidos: o GitHub pode atrasar o disparo em
+    # minutos (ver README da seção 7.1).
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: north-automation-ticker
+  cancel-in-progress: false
+
+jobs:
+  tick:
+    name: Executar ciclo do motor
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Executar ciclo
+        env:
+          TICKER_URL: ${{ secrets.AUTOMATION_TICKER_URL }}
+          TICKER_SECRET: ${{ secrets.AUTOMATION_TICKER_SECRET }}
+        run: |
+          if [ -z "$TICKER_URL" ] || [ -z "$TICKER_SECRET" ]; then
+            echo "::warning::AUTOMATION_TICKER_URL/AUTOMATION_TICKER_SECRET não configurados — ciclo ignorado."
+            exit 0
+          fi
+
+          if ! status=$(curl -sS -o /tmp/ticker-response.json -w '%{http_code}' \
+            -X POST "$TICKER_URL" \
+            -H "x-automation-secret: $TICKER_SECRET" \
+            --max-time 55); then
+            echo "::error::Falha de transporte ao chamar o endpoint do ticker."
+            echo "### Ciclo do motor de automações" >> "$GITHUB_STEP_SUMMARY"
+            echo "- Falha de transporte antes de uma resposta HTTP." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
+          echo "HTTP $status"
+          echo "### Ciclo do motor de automações" >> "$GITHUB_STEP_SUMMARY"
+          echo "- HTTP $status" >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "$status" != "200" ]; then
+            echo "::error::Endpoint do ticker respondeu HTTP $status."
+            exit 1
+          fi
+
+          echo "- Resposta: $(cat /tmp/ticker-response.json)" >> "$GITHUB_STEP_SUMMARY"

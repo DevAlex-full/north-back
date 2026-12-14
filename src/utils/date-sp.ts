@@ -101,6 +101,18 @@ export function addDaysToDateStringSP(dateStr: string, days: number): string {
 }
 
 /**
+ * Converte uma data civil "YYYY-MM-DD" + horário "HH:mm" no instante UTC
+ * correspondente. Usado pelo agendamento de automações: o usuário thinks em
+ * "todo dia às 08:00" (hora de São Paulo) e o banco guarda UTC.
+ */
+export function parseTimeSP(dateStr: string, time: string): Date {
+  const [y, m, d] = dateStr.split('-').map(Number)
+  const [hh, mm] = time.split(':').map(Number)
+  const offsetMinutes = getSPOffsetMinutes(new Date(Date.UTC(y, m - 1, d, 12)))
+  return new Date(Date.UTC(y, m - 1, d, hh, mm, 0) - offsetMinutes * 60000)
+}
+
+/**
  * Intervalo [start, end) do dia civil em America/Sao_Paulo. `end` é
  * calculado como o início do dia civil SEGUINTE (por data civil, via
  * `addDaysToDateStringSP` + `parseDateOnlySP`), não por soma de 24h em

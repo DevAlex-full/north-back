@@ -1,8 +1,10 @@
 import { LeadRepository } from '../repositories/lead.repository'
 import { ActivityRepository } from '../repositories/activity.repository'
+import { DomainEventService } from './automation/domain-events'
 
 const repo = new LeadRepository()
 const activityRepo = new ActivityRepository()
+const domainEvents = new DomainEventService()
 
 /**
  * Fase 4.4B — mapeamento de transições de `status` de Lead que geram um
@@ -34,7 +36,24 @@ export class LeadService {
     return lead
   }
 
-  async createLead(userId: string, data: any) { return repo.create({ ...data, userId }) }
+  async createLead(userId: string, data: any) {
+    const lead = await repo.create({ ...data, userId })
+
+    // Fase 7.1.9 — evento de domínio LEAD_CREATED (best-effort): o poller
+    // do motor transforma este evento em execuções das automações com
+    // gatilho EVENT correspondente. Nunca derruba a criação do lead.
+    try {
+      await domainEvents.emit({
+        userId,
+        event: 'LEAD_CREATED',
+        payload: { leadId: lead.id, name: lead.name ?? null, status: lead.status ?? null },
+      })
+    } catch {
+      // best-effort
+    }
+
+    return lead
+  }
 
   async updateLead(userId: string, id: string, data: any) {
     const before = await this.getLead(userId, id)
