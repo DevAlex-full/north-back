@@ -463,6 +463,81 @@ test('retenção preserva efeito antigo ainda referenciado por um replay recente
   )
 })
 
+test('retenção remove por effectKey apenas os efeitos sem referência restante, nunca por id', async () => {
+  // Cenário da auditoria: uma limpeza que apagasse efeitos antigos diretamente
+  // pelo `id` levaria junto o efeito de um replay recente. Aqui coexistem uma
+  // chave viva (referenciada por um replay) e uma chave realmente órfã.
+  const effectDeletes: any[] = []
+  const db: any = {
+    automationExecution: {
+      findMany: async () => [{ id: 'exec-expirada' }],
+      deleteMany: async () => ({ count: 1 }),
+    },
+    automationExecutionAction: {
+      findMany: async (args: any) => {
+        if (args.where.executionId) {
+          return [{ effectKey: 'auto:root:replay' }, { effectKey: 'auto:root:orfa' }]
+        }
+        // Depois da remoção do histórico expirado, só o replay recente resta.
+        return [{ effectKey: 'auto:root:replay' }]
+      },
+    },
+    automationActionEffect: {
+      // Efeitos antigos COM `id` expostos: qualquer limpeza por `createdAt`
+      // encontraria os dois, inclusive o que ainda é referenciado.
+      findMany: async () => [
+        { id: 'effect-replay', effectKey: 'auto:root:replay' },
+        { id: 'effect-orfa', effectKey: 'auto:root:orfa' },
+      ],
+      deleteMany: async (args: any) => {
+        effectDeletes.push(args)
+        return { count: 1 }
+      },
+    },
+  }
+
+  await new AutomationExecutionRepository(db).deleteExpired(new Date('2026-09-14T12:00:00Z'), 25)
+
+  assert.equal(effectDeletes.length, 1, 'apenas a chave órfã pode ser removida')
+  assert.deepEqual(effectDeletes[0].where, { effectKey: { in: ['auto:root:orfa'] } })
+  assert.equal(effectDeletes[0].where.id, undefined, 'a exclusão não pode ser feita por id')
+  assert.ok(
+    !JSON.stringify(effectDeletes).includes('auto:root:replay'),
+    'o efeito do replay recente precisa sobreviver à retenção',
+  )
+})
+
+test('retenção não remove efeito quando o histórico expirado não foi apagado (corrida de status)', async () => {
+  // Se o DELETE do histórico não remover nada (a linha mudou de status entre a
+  // seleção e a remoção), as ações continuam existindo — logo nenhum efeito
+  // pode ser considerado órfão neste ciclo.
+  const effectDeletes: any[] = []
+  const db: any = {
+    automationExecution: {
+      findMany: async () => [{ id: 'exec-expirada' }],
+      deleteMany: async () => ({ count: 0 }),
+    },
+    automationExecutionAction: {
+      findMany: async () => [{ effectKey: 'auto:root:acao' }],
+    },
+    automationActionEffect: {
+      findMany: async () => [{ id: 'effect-antigo', effectKey: 'auto:root:acao' }],
+      deleteMany: async (args: any) => {
+        effectDeletes.push(args)
+        return { count: 1 }
+      },
+    },
+  }
+
+  const removed = await new AutomationExecutionRepository(db).deleteExpired(
+    new Date('2026-09-14T12:00:00Z'),
+    25,
+  )
+
+  assert.equal(effectDeletes.length, 0, 'a ação ainda existe, então a idempotência precisa ficar')
+  assert.equal(removed, 0)
+})
+
 test('índice de retenção é aditivo e acompanha status + createdAt da consulta', () => {
   const fs = require('node:fs')
   const path = require('node:path')
